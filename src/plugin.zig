@@ -1,3 +1,4 @@
+const std = @import("std");
 const vapoursynth = @import("vapoursynth");
 const vs = vapoursynth.vapoursynth4;
 const ZAPI = vapoursynth.ZAPI;
@@ -12,6 +13,58 @@ const gaussblur = @import("gaussblur.zig");
 const nlmeans = @import("nlmeans.zig");
 const nnedi3 = @import("nnedi3.zig");
 
+var global_vsapi: ?*const vs.API = null;
+var global_core: ?*vs.Core = null;
+
+pub const std_options: std.Options = .{
+    .logFn = vsLogFn,
+};
+
+fn vsLogFn(
+    comptime message_level: std.log.Level,
+    comptime scope: @TypeOf(.default),
+    comptime format: []const u8,
+    args: anytype,
+) void {
+    if (global_vsapi) |vapi| {
+        if (global_core) |core| {
+            var buf: [1024]u8 = undefined;
+            if (std.fmt.bufPrintZ(&buf, format, args)) |msg| {
+                const vs_level: vs.MessageType = switch (message_level) {
+                    .debug => .Debug,
+                    .info => .Information,
+                    .warn => .Warning,
+                    .err => .Critical,
+                };
+                if (vapi.logMessage) |logMsg| {
+                    logMsg(vs_level, msg.ptr, core);
+                    return;
+                }
+            } else |_| {}
+        }
+    }
+    std.log.defaultLog(message_level, scope, format, args);
+}
+
+fn register(
+    name: [:0]const u8,
+    args: [:0]const u8,
+    comptime create: vs.PublicFunction2,
+    plugin: *vs.Plugin,
+    vspapi: *const vs.PLUGINAPI,
+) void {
+    const Wrapper = struct {
+        fn createWrapped(in: ?*const vs.Map, out: ?*vs.Map, user_data: ?*anyopaque, core: ?*vs.Core, vsapi: *const vs.API) callconv(.c) void {
+            global_vsapi = vsapi;
+            global_core = core;
+            if (create) |c| {
+                c(in, out, user_data, core, vsapi);
+            }
+        }
+    };
+    ZAPI.Plugin.function(name, args, "clip:vnode;", Wrapper.createWrapped, plugin, vspapi);
+}
+
 export fn VapourSynthPluginInit2(plugin: *vs.Plugin, vspapi: *const vs.PLUGINAPI) void {
     ZAPI.Plugin.config(
         "com.julek.vszipcu",
@@ -21,7 +74,7 @@ export fn VapourSynthPluginInit2(plugin: *vs.Plugin, vspapi: *const vs.PLUGINAPI
         plugin,
         vspapi,
     );
-    ZAPI.Plugin.function(
+    register(
         "Bilateral",
         "clip:vnode;" ++
             "sigma_spatial:float[]:opt;" ++
@@ -33,7 +86,6 @@ export fn VapourSynthPluginInit2(plugin: *vs.Plugin, vspapi: *const vs.PLUGINAPI
             "block_x:int:opt;" ++
             "block_y:int:opt;" ++
             "ref:vnode:opt;",
-        "clip:vnode;",
         bilateral.create,
         plugin,
         vspapi,
@@ -42,40 +94,36 @@ export fn VapourSynthPluginInit2(plugin: *vs.Plugin, vspapi: *const vs.PLUGINAPI
         "alpha:float:opt;beta:float:opt;gamma:float:opt;hp:int:opt;vcheck:int:opt;" ++
         "vthresh0:float:opt;vthresh1:float:opt;vthresh2:float:opt;sclip:vnode:opt;" ++
         "device_id:int:opt;num_streams:int:opt;";
-    ZAPI.Plugin.function("EEDI3", eedi3_sig, "clip:vnode;", eedi3.createEEDI3, plugin, vspapi);
-    ZAPI.Plugin.function("EEDI3H", eedi3_sig, "clip:vnode;", eedi3.createEEDI3H, plugin, vspapi);
-    ZAPI.Plugin.function(
+    register("EEDI3", eedi3_sig, eedi3.createEEDI3, plugin, vspapi);
+    register("EEDI3H", eedi3_sig, eedi3.createEEDI3H, plugin, vspapi);
+    register(
         "FGrain",
         "clip:vnode;num_iterations:int:opt;grain_radius_mean:float:opt;" ++
             "grain_radius_std:float:opt;sigma:float:opt;seed:int:opt;" ++
             "device_id:int:opt;num_streams:int:opt;",
-        "clip:vnode;",
         fgrain.create,
         plugin,
         vspapi,
     );
-    ZAPI.Plugin.function(
+    register(
         "GaussBlur",
         "clip:vnode;sigma:float[]:opt;device_id:int:opt;num_streams:int:opt;",
-        "clip:vnode;",
         gaussblur.create,
         plugin,
         vspapi,
     );
-    ZAPI.Plugin.function(
+    register(
         "NNEDI3",
         "clip:vnode;field:int;dh:int:opt;planes:int[]:opt;nsize:int:opt;nns:int:opt;" ++
             "qual:int:opt;etype:int:opt;pscrn:int:opt;device_id:int:opt;num_streams:int:opt;",
-        "clip:vnode;",
         nnedi3.create,
         plugin,
         vspapi,
     );
-    ZAPI.Plugin.function(
+    register(
         "NLMeans",
         "clip:vnode;d:int:opt;a:int:opt;s:int:opt;h:float:opt;channels:data:opt;" ++
             "wmode:int:opt;wref:float:opt;rclip:vnode:opt;device_id:int:opt;num_streams:int:opt;",
-        "clip:vnode;",
         nlmeans.create,
         plugin,
         vspapi,
@@ -86,29 +134,27 @@ export fn VapourSynthPluginInit2(plugin: *vs.Plugin, vspapi: *const vs.PLUGINAPI
         "chroma:int:opt;device_id:int:opt;num_streams:int:opt;" ++
         "extractor_exp:int:opt;bm_error_s:data[]:opt;transform_2d_s:data[]:opt;" ++
         "transform_1d_s:data[]:opt;zero_init:int:opt;fast_fused:int:opt;";
-    ZAPI.Plugin.function("BM3D", bm3d_sig, "clip:vnode;", bm3d.create, plugin, vspapi);
-    ZAPI.Plugin.function("BM3Dv2", bm3d_sig, "clip:vnode;", bm3d.createV2, plugin, vspapi);
-    ZAPI.Plugin.function(
+    register("BM3D", bm3d_sig, bm3d.create, plugin, vspapi);
+    register("BM3Dv2", bm3d_sig, bm3d.createV2, plugin, vspapi);
+    register(
         "VAggregate",
         "clip:vnode;src:vnode;planes:int[];",
-        "clip:vnode;",
         bm3d.createVAggregate,
         plugin,
         vspapi,
     );
-    ZAPI.Plugin.function(
+    register(
         "DFTTest",
         "clip:vnode;ftype:int:opt;sigma:float:opt;sigma2:float:opt;pmin:float:opt;" ++
             "pmax:float:opt;sbsize:int:opt;sosize:int:opt;tbsize:int:opt;swin:int:opt;" ++
             "twin:int:opt;sbeta:float:opt;tbeta:float:opt;zmean:int:opt;f0beta:float:opt;" ++
             "slocation:float[]:opt;ssx:float[]:opt;ssy:float[]:opt;sst:float[]:opt;" ++
             "ssystem:int:opt;planes:int[]:opt;device_id:int:opt;num_streams:int:opt;",
-        "clip:vnode;",
         dfttest.create,
         plugin,
         vspapi,
     );
-    ZAPI.Plugin.function(
+    register(
         "Deband",
         "clip:vnode;" ++
             "iterations:int[]:opt;" ++
@@ -120,7 +166,6 @@ export fn VapourSynthPluginInit2(plugin: *vs.Plugin, vspapi: *const vs.PLUGINAPI
             "dither_algo:int:opt;" ++
             "device_id:int:opt;" ++
             "num_streams:int:opt;",
-        "clip:vnode;",
         deband.create,
         plugin,
         vspapi,
